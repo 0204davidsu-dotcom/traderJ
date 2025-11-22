@@ -1,0 +1,891 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Pro Trading Journal | AI 交易日誌</title>
+    
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    
+    <!-- TradingView Lightweight Charts -->
+    <script src="https://unpkg.com/lightweight-charts/dist/lightweight-charts.standalone.production.js"></script>
+
+    <!-- Import Map for Modules -->
+    <script type="importmap">
+    {
+        "imports": {
+            "react": "https://esm.sh/react@18.2.0",
+            "react-dom": "https://esm.sh/react-dom@18.2.0",
+            "react-dom/client": "https://esm.sh/react-dom@18.2.0/client",
+            "recharts": "https://esm.sh/recharts@2.12.0?external=react,react-dom",
+            "lucide-react": "https://esm.sh/lucide-react@0.344.0?external=react",
+            "firebase/app": "https://www.gstatic.com/firebasejs/10.8.0/firebase-app.js",
+            "firebase/auth": "https://www.gstatic.com/firebasejs/10.8.0/firebase-auth.js",
+            "firebase/firestore": "https://www.gstatic.com/firebasejs/10.8.0/firebase-firestore.js"
+        }
+    }
+    </script>
+
+    <!-- Babel for JSX -->
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+
+    <style>
+        /* Custom Scrollbar */
+        .custom-scrollbar::-webkit-scrollbar {
+            width: 6px;
+            height: 6px;
+        }
+        .custom-scrollbar::-webkit-scrollbar-track {
+            background: #0f172a;
+        }
+        .custom-scrollbar::-webkit-scrollbar-thumb {
+            background: #334155;
+            border-radius: 3px;
+        }
+        .custom-scrollbar::-webkit-scrollbar-thumb:hover {
+            background: #475569;
+        }
+        body {
+            background-color: #020617;
+            color: #e2e8f0;
+        }
+        
+        /* Animations */
+        @keyframes fadeIn {
+            from { opacity: 0; }
+            to { opacity: 1; }
+        }
+        .animate-fade-in {
+            animation: fadeIn 0.5s ease-out;
+        }
+        @keyframes slideInRight {
+            from { transform: translateX(100%); }
+            to { transform: translateX(0); }
+        }
+        .animate-slide-in-right {
+            animation: slideInRight 0.3s ease-out;
+        }
+    </style>
+</head>
+<body>
+    <div id="root"></div>
+
+    <script type="text/babel" data-type="module">
+        import React, { useState, useEffect, useMemo, useRef } from 'react';
+        import { createRoot } from 'react-dom/client';
+        import { 
+            AreaChart, Area, XAxis, YAxis, CartesianGrid, Tooltip as RechartsTooltip, ResponsiveContainer,
+            BarChart, Bar, Cell, ReferenceLine
+        } from 'recharts';
+        import { 
+            Plus, Trash2, TrendingUp, Activity, 
+            Target, DollarSign, BarChart2, BookOpen, X, Save,
+            Calendar as CalendarIcon, ChevronRight, ChevronLeft, ArrowUpRight, ArrowDownRight, 
+            LayoutDashboard, PieChart, Search, Globe, RefreshCw, Cloud, CloudOff, Loader2,
+            Sparkles, MessageSquareQuote
+        } from 'lucide-react';
+
+        import { initializeApp } from 'firebase/app';
+        import { getAuth, signInAnonymously, onAuthStateChanged } from 'firebase/auth';
+        import { getFirestore, collection, doc, addDoc, updateDoc, deleteDoc, onSnapshot, query } from 'firebase/firestore';
+
+        // --- 設定區域 (請在此填入您的金鑰) ---
+        
+        // 1. Firebase Config (請從 Firebase Console 複製您的設定)
+        // 如果您只是想測試，可以暫時保持這些空字串，但雲端儲存功能將無法運作
+        const firebaseConfig = {
+            apiKey: "YOUR_FIREBASE_API_KEY",
+            authDomain: "YOUR_PROJECT.firebaseapp.com",
+            projectId: "YOUR_PROJECT_ID",
+            storageBucket: "YOUR_PROJECT.appspot.com",
+            messagingSenderId: "YOUR_SENDER_ID",
+            appId: "YOUR_APP_ID"
+        };
+
+        // 2. Gemini API Key (請從 Google AI Studio 獲取)
+        const GEMINI_API_KEY = ""; 
+
+        // -------------------------------------------------
+
+        // Initialize Firebase (Safe check)
+        let app, auth, db;
+        try {
+            if (firebaseConfig.apiKey && firebaseConfig.apiKey !== "YOUR_FIREBASE_API_KEY") {
+                app = initializeApp(firebaseConfig);
+                auth = getAuth(app);
+                db = getFirestore(app);
+            } else {
+                console.warn("Firebase config is missing. Cloud features will be disabled.");
+            }
+        } catch (e) {
+            console.error("Firebase init error:", e);
+        }
+
+        // Helper: Call Gemini API
+        const callGemini = async (prompt) => {
+            if (!GEMINI_API_KEY) return "請先在程式碼中設定 Gemini API Key 才能使用 AI 功能。";
+            
+            try {
+                const response = await fetch(
+                `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-09-2025:generateContent?key=${GEMINI_API_KEY}`,
+                {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                    contents: [{ parts: [{ text: prompt }] }]
+                    })
+                }
+                );
+                const data = await response.json();
+                if (data.error) throw new Error(data.error.message);
+                return data.candidates?.[0]?.content?.parts?.[0]?.text || "無法產生分析結果，請稍後再試。";
+            } catch (error) {
+                console.error("Gemini API Error:", error);
+                return `AI 連線發生錯誤: ${error.message}`;
+            }
+        };
+
+        // --- Constants & Data ---
+        const INITIAL_CAPITAL = 10000;
+        const APP_ID = "pro-trading-journal-web"; // Unique ID for local storage fallback
+
+        const POPULAR_SYMBOLS = [
+            { symbol: 'BINANCE:BTCUSDT', short: 'BTCUSDT', type: 'Crypto', name: 'Bitcoin' },
+            { symbol: 'BINANCE:ETHUSDT', short: 'ETHUSDT', type: 'Crypto', name: 'Ethereum' },
+            { symbol: 'FX:EURUSD', short: 'EURUSD', type: 'Forex', name: 'Euro / USD' },
+            { symbol: 'FX:GBPUSD', short: 'GBPUSD', type: 'Forex', name: 'GBP / USD' },
+            { symbol: 'FX:USDJPY', short: 'USDJPY', type: 'Forex', name: 'USD / JPY' },
+            { symbol: 'FX:USDCHF', short: 'USDCHF', type: 'Forex', name: 'USD / CHF' },
+            { symbol: 'FX:AUDUSD', short: 'AUDUSD', type: 'Forex', name: 'AUD / USD' },
+            { symbol: 'OANDA:XAUUSD', short: 'XAUUSD', type: 'Commodity', name: 'Gold' },
+            { symbol: 'TVC:DXY', short: 'DXY', type: 'Index', name: 'US Dollar Index' },
+            { symbol: 'TVC:TAIEX', short: 'TAIEX', type: 'Index', name: 'Taiwan Weighted' },
+            { symbol: 'CME_MINI:ES1!', short: 'ES1!', type: 'Futures', name: 'S&P 500 E-Mini' },
+            { symbol: 'OANDA:SPX500USD', short: 'SPX500', type: 'Index', name: 'S&P 500 CFD' },
+            { symbol: 'OANDA:NAS100USD', short: 'NAS100', type: 'Index', name: 'Nasdaq 100 CFD' },
+        ];
+
+        // --- Components ---
+
+        const Card = ({ children, className = "" }) => (
+            <div className={`bg-slate-800 border border-slate-700 rounded-xl shadow-lg ${className}`}>
+                {children}
+            </div>
+        );
+
+        const Badge = ({ children, type }) => {
+            const colors = {
+                success: "bg-emerald-500/10 text-emerald-400 border-emerald-500/20",
+                danger: "bg-rose-500/10 text-rose-400 border-rose-500/20",
+                warning: "bg-amber-500/10 text-amber-400 border-amber-500/20",
+                neutral: "bg-slate-500/10 text-slate-400 border-slate-500/20",
+                info: "bg-blue-500/10 text-blue-400 border-blue-500/20",
+            };
+            return (
+                <span className={`px-2 py-1 rounded-md text-xs font-medium border ${colors[type] || colors.neutral}`}>
+                {children}
+                </span>
+            );
+        };
+
+        const SymbolSelector = ({ value, onChange }) => {
+            const [isOpen, setIsOpen] = useState(false);
+            const [query, setQuery] = useState('');
+            const wrapperRef = useRef(null);
+
+            useEffect(() => {
+                const handleClickOutside = (event) => {
+                if (wrapperRef.current && !wrapperRef.current.contains(event.target)) {
+                    setIsOpen(false);
+                }
+                };
+                document.addEventListener("mousedown", handleClickOutside);
+                return () => document.removeEventListener("mousedown", handleClickOutside);
+            }, [wrapperRef]);
+
+            const filteredSymbols = POPULAR_SYMBOLS.filter(item => 
+                item.short.toLowerCase().includes(query.toLowerCase()) || 
+                item.name.toLowerCase().includes(query.toLowerCase())
+            );
+
+            const handleSelect = (item) => {
+                onChange(item.short);
+                setQuery('');
+                setIsOpen(false);
+            };
+
+            return (
+                <div className="relative" ref={wrapperRef}>
+                <label className="block text-xs font-medium text-slate-400 mb-1">交易對 (Symbol)</label>
+                <div 
+                    className="w-full bg-slate-800 border border-slate-700 rounded-lg flex items-center px-3 py-2 cursor-pointer hover:border-slate-600 focus-within:ring-2 focus-within:ring-blue-500"
+                    onClick={() => setIsOpen(!isOpen)}
+                >
+                    <Search className="w-4 h-4 text-slate-400 mr-2" />
+                    <input 
+                    type="text"
+                    className="bg-transparent border-none outline-none text-white font-bold w-full placeholder-slate-500 uppercase"
+                    placeholder="搜尋 (如 XAUUSD)"
+                    value={isOpen ? query : value}
+                    onChange={(e) => { setQuery(e.target.value); setIsOpen(true); }}
+                    onClick={(e) => e.stopPropagation()} 
+                    />
+                </div>
+
+                {isOpen && (
+                    <div className="absolute z-50 w-full mt-1 bg-slate-800 border border-slate-700 rounded-lg shadow-xl max-h-60 overflow-y-auto custom-scrollbar">
+                    {filteredSymbols.length > 0 ? (
+                        filteredSymbols.map((item) => (
+                        <div 
+                            key={item.symbol}
+                            className="px-4 py-3 hover:bg-slate-700 cursor-pointer flex justify-between items-center border-b border-slate-700/50 last:border-0"
+                            onClick={() => handleSelect(item)}
+                        >
+                            <div>
+                            <div className="font-bold text-white">{item.short}</div>
+                            <div className="text-xs text-slate-400">{item.name}</div>
+                            </div>
+                            <span className="text-[10px] px-2 py-1 bg-slate-900 rounded text-slate-500">{item.type}</span>
+                        </div>
+                        ))
+                    ) : (
+                        <div className="px-4 py-3 text-slate-500 text-xs text-center">找不到相符商品</div>
+                    )}
+                    </div>
+                )}
+                </div>
+            );
+        };
+
+        const TradingViewWidget = ({ symbol }) => {
+            const container = useRef();
+            const fullSymbol = useMemo(() => {
+                const found = POPULAR_SYMBOLS.find(s => s.short === symbol);
+                return found ? found.symbol : `BINANCE:${symbol}`; 
+            }, [symbol]);
+
+            useEffect(() => {
+                if (!container.current) return;
+                container.current.innerHTML = '';
+                const script = document.createElement("script");
+                script.src = "https://s3.tradingview.com/external-embedding/embed-widget-advanced-chart.js";
+                script.type = "text/javascript";
+                script.async = true;
+                script.innerHTML = JSON.stringify({
+                "autosize": true,
+                "symbol": fullSymbol,
+                "interval": "D",
+                "timezone": "Asia/Taipei",
+                "theme": "dark",
+                "style": "1",
+                "locale": "zh_TW",
+                "enable_publishing": false,
+                "allow_symbol_change": true,
+                "calendar": false,
+                "hide_side_toolbar": false, 
+                "support_host": "https://www.tradingview.com"
+                });
+                container.current.appendChild(script);
+            }, [fullSymbol]);
+
+            return (
+                <div className="h-full w-full overflow-hidden rounded-xl border border-slate-700 bg-slate-900" ref={container} />
+            );
+        };
+
+        const RRVisualizer = ({ entry, sl, tp, direction }) => {
+            if (!entry || !sl || !tp) return null;
+            const e = parseFloat(entry), s = parseFloat(sl), t = parseFloat(tp);
+            const risk = Math.abs(e - s);
+            const reward = Math.abs(t - e);
+            const rr = risk === 0 ? 0 : (reward / risk).toFixed(2);
+            const totalRange = risk + reward;
+            const rewardPct = totalRange === 0 ? 50 : (reward / totalRange) * 100;
+            const riskPct = totalRange === 0 ? 50 : (risk / totalRange) * 100;
+            const isLong = direction === 'Long';
+
+            return (
+                <div className="flex flex-col gap-2 mt-4 p-4 bg-slate-900/50 rounded-lg border border-slate-700">
+                <div className="flex justify-between text-xs text-slate-400 mb-1">
+                    <span>R:R 比率</span>
+                    <span className={rr >= 2 ? "text-emerald-400 font-bold" : "text-amber-400"}>{rr}R</span>
+                </div>
+                <div className="flex w-full h-16 rounded-md overflow-hidden relative">
+                    <div className={`flex justify-center items-center text-[10px] font-bold w-full ${isLong ? 'bg-emerald-500/20 text-emerald-400 order-1' : 'bg-rose-500/20 text-rose-400 order-2'}`} style={{ height: `${isLong ? rewardPct : riskPct}%` }}>{isLong ? '獲利' : '虧損'}</div>
+                    <div className="absolute top-0 w-full border-b-2 border-dashed border-slate-400 z-10" style={{ top: `${isLong ? rewardPct : riskPct}%` }}></div>
+                    <div className={`flex justify-center items-center text-[10px] font-bold w-full ${isLong ? 'bg-rose-500/20 text-rose-400 order-2' : 'bg-emerald-500/20 text-emerald-400 order-1'}`} style={{ height: `${isLong ? riskPct : rewardPct}%` }}>{isLong ? '虧損' : '獲利'}</div>
+                </div>
+                </div>
+            );
+        };
+
+        // --- Main App ---
+
+        function App() {
+            const [activeTab, setActiveTab] = useState('dashboard');
+            const [trades, setTrades] = useState([]);
+            const [showForm, setShowForm] = useState(false);
+            const [editingTrade, setEditingTrade] = useState(null);
+            const [currentPrices, setCurrentPrices] = useState({});
+            const [user, setUser] = useState(null);
+            const [isCloudLoading, setIsCloudLoading] = useState(false);
+            
+            // AI State
+            const [aiAnalysis, setAiAnalysis] = useState("");
+            const [isAnalyzing, setIsAnalyzing] = useState(false);
+            const [dashboardAdvice, setDashboardAdvice] = useState("");
+            const [isGettingAdvice, setIsGettingAdvice] = useState(false);
+
+            // Calendar State
+            const [calendarDate, setCalendarDate] = useState(new Date());
+
+            const initialFormState = {
+                symbol: 'BTCUSDT',
+                direction: 'Long',
+                entryPrice: '',
+                stopLoss: '',
+                takeProfit: '',
+                quantity: '',
+                status: 'Open',
+                date: new Date().toISOString().split('T')[0],
+                notes: ''
+            };
+            const [formData, setFormData] = useState(initialFormState);
+
+            // --- Auth & Firebase Sync ---
+
+            useEffect(() => {
+                if (!auth) {
+                    // Fallback to localStorage if Firebase is not configured
+                    const saved = localStorage.getItem(APP_ID);
+                    if (saved) setTrades(JSON.parse(saved));
+                    return;
+                }
+
+                setIsCloudLoading(true);
+                const initAuth = async () => {
+                    await signInAnonymously(auth);
+                };
+                initAuth();
+                const unsubscribe = onAuthStateChanged(auth, setUser);
+                return () => unsubscribe();
+            }, []);
+
+            useEffect(() => {
+                if (!user || !db) return;
+
+                const q = query(collection(db, 'users', user.uid, 'trades'));
+                const unsubscribe = onSnapshot(q, (snapshot) => {
+                    const loadedTrades = snapshot.docs.map(doc => ({
+                        id: doc.id,
+                        ...doc.data()
+                    }));
+                    loadedTrades.sort((a, b) => new Date(b.date) - new Date(a.date));
+                    setTrades(loadedTrades);
+                    setIsCloudLoading(false);
+                }, (error) => {
+                    console.error("Cloud sync error:", error);
+                    setIsCloudLoading(false);
+                });
+
+                return () => unsubscribe();
+            }, [user]);
+
+            // LocalStorage Fallback Save
+            useEffect(() => {
+                if (!auth) {
+                    localStorage.setItem(APP_ID, JSON.stringify(trades));
+                }
+            }, [trades]);
+
+            // Fetch Crypto Prices
+            const fetchLivePrices = async () => {
+                try {
+                    const response = await fetch('https://api.binance.com/api/v3/ticker/price');
+                    const data = await response.json();
+                    const priceMap = {};
+                    data.forEach(item => { priceMap[item.symbol] = parseFloat(item.price); });
+                    setCurrentPrices(priceMap);
+                } catch (error) {}
+            };
+
+            useEffect(() => {
+                fetchLivePrices();
+                const interval = setInterval(fetchLivePrices, 30000);
+                return () => clearInterval(interval);
+            }, []);
+
+            // --- Stats ---
+            const stats = useMemo(() => {
+                const closedTrades = trades.filter(t => t.status !== 'Open').sort((a, b) => new Date(a.date) - new Date(b.date));
+                const openTrades = trades.filter(t => t.status === 'Open');
+                const wins = closedTrades.filter(t => t.status === 'Win').length;
+                const totalClosed = closedTrades.length;
+                const winRate = totalClosed > 0 ? (wins / totalClosed) * 100 : 0;
+                
+                let equity = INITIAL_CAPITAL;
+                const curve = [{ name: 'Start', value: equity }];
+                let realized = 0;
+                const dailyPnLMap = {}; 
+                let totalRR = 0;
+                
+                closedTrades.forEach(t => {
+                    const e = parseFloat(t.entryPrice), qty = parseFloat(t.quantity) || 1;
+                    let pnl = 0;
+                    if (t.status === 'Win') pnl = Math.abs(parseFloat(t.takeProfit) - e) * qty;
+                    else if (t.status === 'Loss') pnl = -Math.abs(e - parseFloat(t.stopLoss)) * qty;
+                    
+                    const risk = Math.abs(e - parseFloat(t.stopLoss));
+                    const reward = Math.abs(parseFloat(t.takeProfit) - e);
+                    if(risk > 0) {
+                        if (t.status === 'Win') totalRR += (reward / risk);
+                        else totalRR -= 1; 
+                    }
+
+                    realized += pnl;
+                    equity += pnl;
+                    curve.push({ name: t.date, value: equity });
+                    
+                    if (!dailyPnLMap[t.date]) dailyPnLMap[t.date] = 0;
+                    dailyPnLMap[t.date] += pnl;
+                });
+
+                const dailyPnLData = Object.keys(dailyPnLMap).sort().map(date => ({ date, pnl: dailyPnLMap[date] }));
+
+                let unrealized = 0;
+                openTrades.forEach(t => {
+                    const curr = currentPrices[t.symbol]; 
+                    if (curr) {
+                        const diff = t.direction === 'Long' ? curr - parseFloat(t.entryPrice) : parseFloat(t.entryPrice) - curr;
+                        unrealized += diff * (parseFloat(t.quantity) || 1);
+                    }
+                });
+
+                const avgRR = totalClosed > 0 ? (totalRR / totalClosed).toFixed(2) : 0;
+
+                return { realized: realized.toFixed(2), unrealized: unrealized.toFixed(2), balance: equity.toFixed(2), curve, dailyPnLData, dailyPnLMap, winRate: winRate.toFixed(1), avgRR, totalClosed };
+            }, [trades, currentPrices]);
+
+            // --- Handlers ---
+
+            const handleSubmit = async () => {
+                if (!user) {
+                    // Local Fallback
+                    if (editingTrade) {
+                        setTrades(prev => prev.map(t => t.id === editingTrade.id ? { ...formData, id: editingTrade.id } : t));
+                    } else {
+                        setTrades(prev => [...prev, { ...formData, id: Date.now().toString() }]);
+                    }
+                    setFormData(initialFormState);
+                    setShowForm(false);
+                    setEditingTrade(null);
+                    setAiAnalysis("");
+                    return;
+                }
+
+                try {
+                    const collectionRef = collection(db, 'users', user.uid, 'trades');
+                    if (editingTrade) {
+                        const docRef = doc(db, 'users', user.uid, 'trades', editingTrade.id);
+                        await updateDoc(docRef, formData);
+                    } else {
+                        await addDoc(collectionRef, formData);
+                    }
+                    setFormData(initialFormState);
+                    setShowForm(false);
+                    setEditingTrade(null);
+                    setAiAnalysis(""); 
+                } catch (e) {
+                    console.error("Error saving trade:", e);
+                    alert("保存失敗: " + e.message);
+                }
+            };
+
+            const handleDelete = async (id) => {
+                if (!window.confirm('確定要刪除這筆交易記錄嗎？')) return;
+                
+                if (!user) {
+                    setTrades(prev => prev.filter(t => t.id !== id));
+                    return;
+                }
+
+                try {
+                    const docRef = doc(db, 'users', user.uid, 'trades', id);
+                    await deleteDoc(docRef);
+                } catch (e) {
+                    console.error("Error deleting:", e);
+                }
+            };
+
+            const handleQuickClose = async (trade, status) => {
+                const updateData = {
+                    status: status,
+                    closePrice: status === 'Win' ? trade.takeProfit : trade.stopLoss
+                };
+
+                if (!user) {
+                    setTrades(prev => prev.map(t => t.id === trade.id ? { ...t, ...updateData } : t));
+                    return;
+                }
+
+                try {
+                    const docRef = doc(db, 'users', user.uid, 'trades', trade.id);
+                    await updateDoc(docRef, updateData);
+                } catch (e) {
+                    console.error("Error updating status:", e);
+                }
+            };
+
+            // --- AI Handlers ---
+
+            const handleAnalyzeTrade = async () => {
+                if (!formData.entryPrice || !formData.stopLoss || !formData.takeProfit) {
+                    alert("請先填寫入場、止損與止盈價格");
+                    return;
+                }
+                setIsAnalyzing(true);
+                setAiAnalysis("");
+                const prompt = `
+                    請擔任一位專業、嚴格的交易教練。分析以下這筆交易計劃：
+                    商品：${formData.symbol}
+                    方向：${formData.direction}
+                    入場價格：${formData.entryPrice}
+                    止損價格：${formData.stopLoss}
+                    止盈價格：${formData.takeProfit}
+                    交易筆記：${formData.notes || "無筆記"}
+                    任務：1.計算盈虧比 2.評估風險 3.給出建議。請用繁體中文回答。
+                `;
+                const result = await callGemini(prompt);
+                setAiAnalysis(result);
+                setIsAnalyzing(false);
+            };
+
+            const handleGetDashboardAdvice = async () => {
+                setIsGettingAdvice(true);
+                const prompt = `
+                    目前交易數據：總交易${stats.totalClosed}次，勝率${stats.winRate}%，平均盈虧比${stats.avgRR}R，已實現損益$${stats.realized}。
+                    請給出一段簡短的帳戶健檢評語，指出優點與改進點。請用繁體中文。
+                `;
+                const result = await callGemini(prompt);
+                setDashboardAdvice(result);
+                setIsGettingAdvice(false);
+            };
+
+            // --- Renderers ---
+
+            const renderCalendar = () => {
+                const year = calendarDate.getFullYear();
+                const month = calendarDate.getMonth(); 
+                const daysInMonth = new Date(year, month + 1, 0).getDate();
+                const firstDayOfMonth = new Date(year, month, 1).getDay(); 
+
+                const days = [];
+                for (let i = 0; i < firstDayOfMonth; i++) {
+                    days.push(<div key={`empty-${i}`} className="h-20 md:h-24 bg-slate-900/30 border border-slate-800/50 rounded-sm"></div>);
+                }
+
+                for (let i = 1; i <= daysInMonth; i++) {
+                    const dateStr = `${year}-${String(month + 1).padStart(2, '0')}-${String(i).padStart(2, '0')}`;
+                    const pnl = stats.dailyPnLMap[dateStr];
+                    const hasTrade = pnl !== undefined;
+                    
+                    days.push(
+                        <div key={dateStr} className={`h-20 md:h-24 border border-slate-800/50 rounded-sm p-2 flex flex-col justify-between transition-colors relative overflow-hidden ${hasTrade ? 'bg-slate-800' : 'bg-slate-900/30'}`}>
+                        <span className={`text-xs font-medium ${hasTrade ? 'text-slate-300' : 'text-slate-600'}`}>{i}</span>
+                        {hasTrade && (
+                            <>
+                            <div className={`absolute inset-0 opacity-10 ${pnl >= 0 ? 'bg-emerald-500' : 'bg-rose-500'}`}></div>
+                            <div className={`text-xs md:text-sm font-bold text-right z-10 ${pnl >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
+                                {pnl > 0 ? '+' : ''}{Math.round(pnl)}
+                            </div>
+                            </>
+                        )}
+                        </div>
+                    );
+                }
+
+                return (
+                    <Card className="p-4 mt-6">
+                        <div className="flex justify-between items-center mb-4">
+                        <div className="flex items-center gap-2">
+                            <CalendarIcon className="w-5 h-5 text-blue-400" />
+                            <h3 className="font-bold text-white">交易日曆 (PnL)</h3>
+                        </div>
+                        <div className="flex items-center gap-4 bg-slate-900 p-1 rounded-lg border border-slate-700">
+                            <button onClick={() => setCalendarDate(new Date(year, month - 1, 1))} className="p-1 hover:bg-slate-800 rounded text-slate-400 hover:text-white">
+                            <ChevronLeft className="w-4 h-4" />
+                            </button>
+                            <span className="text-sm font-medium text-slate-200 w-24 text-center">
+                            {year}年 {month + 1}月
+                            </span>
+                            <button onClick={() => setCalendarDate(new Date(year, month + 1, 1))} className="p-1 hover:bg-slate-800 rounded text-slate-400 hover:text-white">
+                            <ChevronRight className="w-4 h-4" />
+                            </button>
+                        </div>
+                        </div>
+                        
+                        <div className="grid grid-cols-7 gap-1 mb-1 text-center">
+                        {['日', '一', '二', '三', '四', '五', '六'].map(d => (
+                            <div key={d} className="text-xs text-slate-500 font-medium py-1">{d}</div>
+                        ))}
+                        </div>
+                        <div className="grid grid-cols-7 gap-1">
+                        {days}
+                        </div>
+                    </Card>
+                );
+            };
+
+            const renderDashboard = () => (
+                <div className="space-y-6 pb-10 animate-fade-in">
+                    {/* AI Account Coach */}
+                    <Card className="p-6 bg-gradient-to-r from-indigo-900/40 to-purple-900/40 border-indigo-500/30">
+                        <div className="flex items-start justify-between gap-4">
+                        <div className="flex-1">
+                            <h3 className="text-white font-bold flex items-center gap-2 mb-2">
+                            <Sparkles className="w-4 h-4 text-amber-400" /> 
+                            AI 帳戶健檢
+                            </h3>
+                            {dashboardAdvice ? (
+                            <div className="text-sm text-slate-300 leading-relaxed bg-slate-900/50 p-3 rounded-lg border border-indigo-500/20">
+                                <MessageSquareQuote className="w-4 h-4 text-indigo-400 inline mr-2 mb-1" />
+                                {dashboardAdvice}
+                            </div>
+                            ) : (
+                            <p className="text-xs text-slate-400">點擊按鈕，讓 AI 分析您的近期交易表現並給出建議。</p>
+                            )}
+                        </div>
+                        <button 
+                            onClick={handleGetDashboardAdvice}
+                            disabled={isGettingAdvice}
+                            className="px-3 py-2 bg-indigo-600 hover:bg-indigo-500 text-white text-xs rounded-lg font-medium shadow-lg shadow-indigo-500/20 transition-all flex items-center gap-1 flex-shrink-0"
+                        >
+                            {isGettingAdvice ? <Loader2 className="w-3 h-3 animate-spin" /> : <Sparkles className="w-3 h-3" />}
+                            {isGettingAdvice ? '分析中...' : '開始健檢'}
+                        </button>
+                        </div>
+                    </Card>
+
+                    {/* Metrics */}
+                    <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+                        <Card className="p-4 border-t-4 border-blue-500">
+                            <div className="text-xs text-slate-400">已實現損益</div>
+                            <div className={`text-2xl font-bold ${parseFloat(stats.realized) >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>${stats.realized}</div>
+                            <div className="text-xs text-slate-500 mt-1">浮動: <span className={parseFloat(stats.unrealized) >= 0 ? 'text-emerald-400' : 'text-rose-400'}>{stats.unrealized}</span></div>
+                        </Card>
+                        <Card className="p-4">
+                            <div className="text-xs text-slate-400">勝率</div>
+                            <div className="text-2xl font-bold text-white">{stats.winRate}%</div>
+                        </Card>
+                        <Card className="p-4">
+                            <div className="text-xs text-slate-400">平均盈虧比</div>
+                            <div className="text-2xl font-bold text-white">{stats.avgRR}R</div>
+                        </Card>
+                        <Card className="p-4">
+                            <div className="text-xs text-slate-400">帳戶餘額</div>
+                            <div className="text-2xl font-bold text-white">${stats.balance}</div>
+                        </Card>
+                    </div>
+
+                    {/* Charts */}
+                    <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                        <Card className="p-4 h-[300px]">
+                        <div className="text-sm text-slate-400 mb-4 flex items-center gap-2"><TrendingUp className="w-4 h-4" /> 資金曲線</div>
+                        <ResponsiveContainer width="100%" height="100%">
+                            <AreaChart data={stats.curve}>
+                                <defs><linearGradient id="grad" x1="0" y1="0" x2="0" y2="1"><stop offset="5%" stopColor="#3b82f6" stopOpacity={0.3}/><stop offset="95%" stopColor="#3b82f6" stopOpacity={0}/></linearGradient></defs>
+                                <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" vertical={false} />
+                                <Area type="monotone" dataKey="value" stroke="#3b82f6" fill="url(#grad)" />
+                                <XAxis dataKey="name" hide />
+                                <RechartsTooltip contentStyle={{ backgroundColor: '#1e293b', borderColor: '#334155' }} />
+                            </AreaChart>
+                        </ResponsiveContainer>
+                        </Card>
+                        <Card className="p-4 h-[300px]">
+                        <div className="text-sm text-slate-400 mb-4 flex items-center gap-2"><BarChart2 className="w-4 h-4" /> 每日損益 (Bar)</div>
+                        <ResponsiveContainer width="100%" height="100%">
+                            <BarChart data={stats.dailyPnLData}>
+                                <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" vertical={false} />
+                                <XAxis dataKey="date" tick={{fontSize:10}} stroke="#64748b" tickFormatter={(v) => v.slice(5)} />
+                                <ReferenceLine y={0} stroke="#475569" />
+                                <RechartsTooltip contentStyle={{ backgroundColor: '#1e293b', borderColor: '#334155' }} />
+                                <Bar dataKey="pnl">
+                                {stats.dailyPnLData.map((e, i) => <Cell key={i} fill={e.pnl >= 0 ? '#10b981' : '#f43f5e'} />)}
+                                </Bar>
+                            </BarChart>
+                        </ResponsiveContainer>
+                        </Card>
+                    </div>
+
+                    {renderCalendar()}
+                </div>
+            );
+
+            const renderJournal = () => (
+                <div className="space-y-4 h-full flex flex-col animate-fade-in">
+                    <div className="flex justify-between items-center">
+                        <h2 className="text-xl font-bold text-white">交易日誌</h2>
+                        <button onClick={() => { setFormData(initialFormState); setEditingTrade(null); setShowForm(true); setAiAnalysis(""); }} className="px-4 py-2 bg-blue-600 text-white rounded-lg flex gap-2 items-center text-sm shadow-lg shadow-blue-500/20 hover:bg-blue-500 transition-all"><Plus className="w-4 h-4" /> 新增</button>
+                    </div>
+                    <div className="flex-1 overflow-y-auto custom-scrollbar bg-slate-800/50 rounded-xl border border-slate-700 relative">
+                        {isCloudLoading && (
+                            <div className="absolute inset-0 flex items-center justify-center bg-slate-900/80 z-10">
+                            <Loader2 className="w-8 h-8 text-blue-500 animate-spin" />
+                            </div>
+                        )}
+                        <table className="w-full text-left text-sm">
+                            <thead className="bg-slate-900/80 text-slate-400 sticky top-0 z-10">
+                            <tr><th className="p-4">代號</th><th className="p-4">方向</th><th className="p-4 text-right">P&L</th><th className="p-4 text-center">狀態</th></tr>
+                            </thead>
+                            <tbody className="divide-y divide-slate-700/50">
+                            {trades.map(t => {
+                                let pnl = 0;
+                                if(t.status === 'Win') pnl = Math.abs(t.takeProfit - t.entryPrice) * t.quantity;
+                                else if(t.status === 'Loss') pnl = -Math.abs(t.entryPrice - t.stopLoss) * t.quantity;
+                                
+                                return (
+                                    <tr key={t.id} className="hover:bg-slate-700/30 transition-colors" onClick={() => { setEditingTrade(t); setFormData(t); setShowForm(true); setAiAnalysis(""); }}>
+                                        <td className="p-4 font-bold text-white">{t.symbol} <div className="text-[10px] text-slate-500">{t.date}</div></td>
+                                        <td className={`p-4 ${t.direction==='Long'?'text-emerald-400':'text-rose-400'}`}>{t.direction}</td>
+                                        <td className="p-4 text-right font-mono">{t.status === 'Open' ? '-' : pnl.toFixed(1)}</td>
+                                        <td className="p-4 text-center" onClick={(e) => e.stopPropagation()}>
+                                            {t.status === 'Open' ? (
+                                                <div className="flex gap-1 justify-center">
+                                                    <button onClick={()=>handleQuickClose(t,'Win')} className="px-2 bg-emerald-500/20 text-emerald-400 text-xs rounded hover:bg-emerald-500/40">W</button>
+                                                    <button onClick={()=>handleQuickClose(t,'Loss')} className="px-2 bg-rose-500/20 text-rose-400 text-xs rounded hover:bg-rose-500/40">L</button>
+                                                    <button onClick={()=>handleDelete(t.id)} className="ml-1 px-2 text-slate-500 hover:text-rose-400"><Trash2 className="w-3 h-3" /></button>
+                                                </div>
+                                            ) : <Badge type={t.status==='Win'?'success':'danger'}>{t.status}</Badge>}
+                                        </td>
+                                    </tr>
+                                )
+                            })}
+                            {!isCloudLoading && trades.length === 0 && (
+                                <tr><td colSpan="4" className="p-10 text-center text-slate-500">尚無交易記錄</td></tr>
+                            )}
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+            );
+
+            return (
+                <div className="flex h-screen bg-slate-950 text-slate-200 font-sans overflow-hidden">
+                    <div className="w-16 md:w-64 border-r border-slate-800 bg-slate-900 flex flex-col flex-shrink-0 items-center md:items-stretch">
+                        <div className="p-4 border-b border-slate-800 flex justify-center md:justify-start items-center gap-2">
+                            <div className="w-8 h-8 bg-blue-600 rounded-lg flex items-center justify-center shadow-lg shadow-blue-500/20"><Activity className="text-white w-5 h-5" /></div>
+                            <span className="hidden md:block font-bold text-lg text-white">TradePro</span>
+                        </div>
+                        <nav className="flex-1 p-2 space-y-2">
+                            <button onClick={() => setActiveTab('dashboard')} className={`p-3 md:px-4 flex items-center gap-3 rounded-xl w-full transition-all ${activeTab==='dashboard'?'bg-blue-600 text-white shadow-lg shadow-blue-500/20':'text-slate-400 hover:bg-slate-800'}`}><LayoutDashboard className="w-5 h-5" /><span className="hidden md:block">儀表板</span></button>
+                            <button onClick={() => setActiveTab('journal')} className={`p-3 md:px-4 flex items-center gap-3 rounded-xl w-full transition-all ${activeTab==='journal'?'bg-blue-600 text-white shadow-lg shadow-blue-500/20':'text-slate-400 hover:bg-slate-800'}`}><BookOpen className="w-5 h-5" /><span className="hidden md:block">日誌</span></button>
+                        </nav>
+                        <div className="p-4 border-t border-slate-800 flex flex-col items-center md:items-start gap-2">
+                            <div className="flex items-center gap-2 text-xs text-emerald-500">
+                            {user ? <Cloud className="w-3 h-3" /> : <CloudOff className="w-3 h-3 text-slate-500" />}
+                            <span className="hidden md:inline">{user ? '雲端已同步' : '本地模式'}</span>
+                            </div>
+                            {user && <div className="hidden md:block text-[10px] text-slate-600 truncate w-full">ID: {user.uid.slice(0,8)}...</div>}
+                        </div>
+                    </div>
+
+                    <div className="flex-1 flex flex-col min-w-0">
+                        <header className="h-14 border-b border-slate-800 bg-slate-900/50 backdrop-blur-sm flex items-center justify-between px-4 flex-shrink-0 z-10">
+                            <h1 className="text-sm font-bold text-white">{activeTab === 'dashboard' ? 'Dashboard' : 'Journal'}</h1>
+                            <div className="flex items-center gap-2 text-xs text-blue-400 bg-blue-500/10 px-3 py-1 rounded-full border border-blue-500/20">
+                            <Globe className="w-3 h-3" /> Live
+                            </div>
+                        </header>
+                        <div className="flex-1 overflow-y-auto p-4 md:p-6 custom-scrollbar">
+                            <div className="max-w-5xl mx-auto h-full">{activeTab === 'dashboard' ? renderDashboard() : renderJournal()}</div>
+                        </div>
+                    </div>
+
+                    {showForm && (
+                        <div className="fixed inset-0 z-50 flex justify-end bg-black/80 backdrop-blur-sm animate-in fade-in duration-200">
+                        <div className="w-full max-w-2xl bg-slate-900 h-full shadow-2xl flex flex-col animate-in slide-in-from-right duration-300 border-l border-slate-700">
+                            <div className="p-4 border-b border-slate-800 flex justify-between items-center bg-slate-800 flex-shrink-0">
+                                <h3 className="font-bold text-white">{editingTrade ? '編輯交易' : '新交易計劃'}</h3>
+                                <button onClick={() => setShowForm(false)}><X className="w-5 h-5 text-slate-400 hover:text-white" /></button>
+                            </div>
+                            
+                            <div className="flex-1 overflow-y-auto p-4 space-y-5 custom-scrollbar">
+                                <SymbolSelector value={formData.symbol} onChange={(val) => setFormData({...formData, symbol: val})} />
+                                
+                                <div className="grid grid-cols-2 gap-3">
+                                    <button onClick={() => setFormData({...formData, direction: 'Long'})} className={`py-3 rounded-lg border font-bold transition-all ${formData.direction==='Long'?'bg-emerald-600 border-emerald-500 text-white shadow-lg shadow-emerald-500/20':'bg-slate-800 border-slate-700 text-slate-400'}`}>Long</button>
+                                    <button onClick={() => setFormData({...formData, direction: 'Short'})} className={`py-3 rounded-lg border font-bold transition-all ${formData.direction==='Short'?'bg-rose-600 border-rose-500 text-white shadow-lg shadow-rose-500/20':'bg-slate-800 border-slate-700 text-slate-400'}`}>Short</button>
+                                </div>
+
+                                <div className="space-y-3">
+                                    <div>
+                                    <label className="text-xs text-slate-400 block mb-1">入場價格 (Entry)</label>
+                                    <input type="number" className="w-full bg-slate-800 border border-slate-700 rounded-lg px-3 py-2 text-white font-mono focus:ring-2 focus:ring-blue-500 outline-none transition-all" placeholder="0.00" value={formData.entryPrice} onChange={e=>setFormData({...formData, entryPrice:e.target.value})} />
+                                    </div>
+                                    <div className="grid grid-cols-2 gap-3">
+                                    <div><label className="text-xs text-rose-400 block mb-1">止損 (SL)</label><input type="number" className="w-full bg-slate-800 border border-slate-700 rounded-lg px-3 py-2 text-rose-300 font-mono focus:ring-2 focus:ring-rose-500/50 outline-none transition-all" placeholder="0.00" value={formData.stopLoss} onChange={e=>setFormData({...formData, stopLoss:e.target.value})} /></div>
+                                    <div><label className="text-xs text-emerald-400 block mb-1">止盈 (TP)</label><input type="number" className="w-full bg-slate-800 border border-slate-700 rounded-lg px-3 py-2 text-emerald-300 font-mono focus:ring-2 focus:ring-emerald-500/50 outline-none transition-all" placeholder="0.00" value={formData.takeProfit} onChange={e=>setFormData({...formData, takeProfit:e.target.value})} /></div>
+                                    </div>
+                                </div>
+                                <RRVisualizer entry={formData.entryPrice} sl={formData.stopLoss} tp={formData.takeProfit} direction={formData.direction} />
+
+                                <div className="grid grid-cols-2 gap-3">
+                                    <div><label className="text-xs text-slate-400 block mb-1">倉位大小</label><input type="number" className="w-full bg-slate-800 border border-slate-700 rounded-lg px-3 py-2 text-white font-mono" placeholder="1" value={formData.quantity} onChange={e=>setFormData({...formData, quantity:e.target.value})} /></div>
+                                    <div><label className="text-xs text-slate-400 block mb-1">日期</label><input type="date" className="w-full bg-slate-800 border border-slate-700 rounded-lg px-3 py-2 text-white" value={formData.date} onChange={e=>setFormData({...formData, date:e.target.value})} /></div>
+                                </div>
+
+                                <div>
+                                    <label className="text-xs text-slate-400 block mb-1">策略筆記</label>
+                                    <textarea className="w-full bg-slate-800 border border-slate-700 rounded-lg px-3 py-2 text-white h-24 text-sm resize-none focus:ring-2 focus:ring-blue-500 outline-none" placeholder="交易理由..." value={formData.notes} onChange={e=>setFormData({...formData, notes:e.target.value})} />
+                                    
+                                    <div className="mt-2">
+                                    {!aiAnalysis && (
+                                        <button 
+                                        type="button"
+                                        onClick={handleAnalyzeTrade}
+                                        disabled={isAnalyzing}
+                                        className="text-xs text-amber-400 hover:text-amber-300 flex items-center gap-1 transition-colors"
+                                        >
+                                        {isAnalyzing ? <Loader2 className="w-3 h-3 animate-spin" /> : <Sparkles className="w-3 h-3" />}
+                                        {isAnalyzing ? 'AI 診斷中...' : '✨ AI 交易診斷 (分析風險與邏輯)'}
+                                        </button>
+                                    )}
+                                    {aiAnalysis && (
+                                        <div className="mt-2 p-3 bg-indigo-900/30 border border-indigo-500/30 rounded-lg text-sm text-indigo-100 animate-in fade-in slide-in-from-top-2">
+                                            <div className="flex justify-between items-start mb-1">
+                                                <span className="text-xs font-bold text-indigo-400 flex items-center gap-1"><Sparkles className="w-3 h-3" /> AI 診斷結果</span>
+                                                <button onClick={() => setAiAnalysis("")} className="text-slate-500 hover:text-white"><X className="w-3 h-3" /></button>
+                                            </div>
+                                            <div className="whitespace-pre-wrap leading-relaxed text-xs opacity-90">{aiAnalysis}</div>
+                                        </div>
+                                    )}
+                                    </div>
+                                </div>
+
+                                <div className="space-y-2">
+                                    <label className="text-xs text-slate-400 font-bold flex items-center gap-2">
+                                    <Globe className="w-3 h-3" /> 實時圖表 ({formData.symbol})
+                                    </label>
+                                    <div className="h-[400px] w-full rounded-xl border border-slate-700 overflow-hidden bg-black shadow-inner">
+                                    <TradingViewWidget symbol={formData.symbol} />
+                                    </div>
+                                </div>
+                            </div>
+                            <div className="p-4 border-t border-slate-800 bg-slate-900 flex-shrink-0">
+                                <button onClick={handleSubmit} className="w-full py-3 bg-blue-600 text-white rounded-lg font-bold flex justify-center items-center gap-2 hover:bg-blue-500 transition-all shadow-lg shadow-blue-500/20 active:scale-[0.98]">
+                                <Save className="w-4 h-4" /> 保存記錄
+                                </button>
+                            </div>
+                        </div>
+                        </div>
+                    )}
+                </div>
+            );
+        }
+
+        const root = createRoot(document.getElementById('root'));
+        root.render(<App />);
+    </script>
+</body>
+</html>
